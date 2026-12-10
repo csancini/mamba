@@ -604,7 +604,8 @@ def mamba3_siso_fwd(
     # Allocate output tensors
     Out = torch.empty((batch, seqlen, nheads, headdim_v), device=device, dtype=V.dtype)
     if store_states_adt_outv:
-        SSM_States = torch.zeros((batch, nheads, headdim_v, nchunks * headdim_qk), device=device, dtype=torch.bfloat16)
+        # The chunks' states in the values' type: bf16 under bf16, as upstream stores them.
+        SSM_States = torch.zeros((batch, nheads, headdim_v, nchunks * headdim_qk), device=device, dtype=V.dtype)
         DA_CS_Store = torch.empty((batch, nheads, seqlen), device=device, dtype=torch.float32)
         DA_CS_SUM_Store = torch.zeros((batch, nheads, nchunks), device=device, dtype=torch.float32)
         Out_v = torch.empty((batch, seqlen, nheads, headdim_v), device=device, dtype=V.dtype)

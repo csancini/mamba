@@ -427,15 +427,21 @@ def mamba3_siso_combined(
     # Angles should be in fp32: the rates are integrated by the cumsum in angle_dt_fwd,
     # so rounding them to bf16 accumulates into a phase error that grows with seqlen
     # (and differs from the fp32 rates used by the decode step). The kernels load them as fp32.
-    Q = Q.to(torch.bfloat16)
-    K = K.to(torch.bfloat16)
-    V = V.to(torch.bfloat16)
-    Trap = Trap.to(torch.bfloat16)
+    # A caller's fp32 is kept: under bf16 autocast these tensors arrive in bf16 and nothing
+    # here changes, and a caller outside autocast gets the kernels' arithmetic on its fp32
+    # values, and an fp32 state between chunks, in place of a silent rounding to bf16. How an
+    # fp32 dot product is computed is Triton's to set (`TRITON_F32_DEFAULT`): its default
+    # truncates each operand to ten bits of mantissa, `ieee` keeps all of them.
+    low = torch.float32 if all(t.dtype == torch.float32 for t in (Q, K, V)) else torch.bfloat16
+    Q = Q.to(low)
+    K = K.to(low)
+    V = V.to(low)
+    Trap = Trap.to(low)
     # Contiguous as well: the angle kernels take this tensor as it is, and outside autocast it
     # is still the module's view, expanded over heads, into its projection's output.
     Angles = Angles.to(torch.float32).contiguous()
     if Z is not None:
-        Z = Z.to(torch.bfloat16)
+        Z = Z.to(low)
 
     return _Mamba3Function.apply(
         Q, K, V, ADT, DT, Trap, Q_bias, K_bias, Angles, D, Z,
