@@ -17,15 +17,8 @@ classifiers = [
 ]
 dependencies = [
     "torch",
-    "tilelang==0.1.8",
-    "apache-tvm-ffi<=0.1.12",
-    "quack-kernels>=0.3.4",
     "triton>=3.5.0",
-    "ninja",
     "einops",
-    "transformers",
-    "packaging",
-    "setuptools>=61.0.0",
 ]
 [project.urls]
 Repository = "https://github.com/state-spaces/mamba"
@@ -37,18 +30,25 @@ causal-conv1d = [
 dev = [
     "pytest"
 ]
+all = [
+    "tilelang==0.1.8",
+    "apache-tvm-ffi<=0.1.12",
+    "quack-kernels>=0.3.4",
+    "ninja",
+    "transformers",
+    "packaging",
+    "setuptools>=61.0.0",
+]
 
 
 [build-system]
-# torch is intentionally excluded: pip's build isolation would install
-# torch-cpu from PyPI, ignoring the user's CUDA-enabled torch.
-# Users building from source should install torch first, then:
-#   pip install mamba-ssm --no-build-isolation
+# torch is needed only to build the CUDA extension (MAMBA_KEEP_CUDA_BUILD=TRUE),
+# and is intentionally excluded: pip's build isolation would install torch-cpu
+# from PyPI, ignoring the user's CUDA-enabled torch. Users building the extension
+# should install torch first, then:
+#   MAMBA_KEEP_CUDA_BUILD=TRUE pip install mamba-ssm --no-build-isolation
 requires = [
-    "setuptools>=61.0.0",
-    "torch",
-    "wheel",
-    "packaging",
-    "ninja",
+    "setuptools==81.0.0",
+    "packaging==26.0",
 ]
 build-backend = "setuptools.build_meta"

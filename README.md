@@ -32,12 +32,11 @@ Install PyTorch first. By default, `mamba-ssm` installs the core package without
 | --- | --- | --- |
 | Core package | `pip install mamba-ssm --no-build-isolation` | Installs `mamba-ssm` without `selective_scan_cuda` and does not compile CUDA extensions. |
 | Core package plus causal-conv1d | `pip install "mamba-ssm[causal-conv1d]" --no-build-isolation` | Installs the core package and the `causal-conv1d` extra, still without `selective_scan_cuda`. |
-| Force local core package build | `MAMBA_FORCE_BUILD=TRUE pip install mamba-ssm --no-build-isolation` | Builds the default pure Python wheel locally, still without `selective_scan_cuda`. |
-| CUDA selective scan opt-in | `MAMBA_KEEP_CUDA_BUILD=TRUE pip install mamba-ssm --no-build-isolation` | Installs `selective_scan_cuda`; pip first tries a matching prebuilt CUDA/HIP wheel, then compiles locally if no wheel is available. |
-| Force local CUDA selective scan build | `MAMBA_FORCE_BUILD=TRUE MAMBA_KEEP_CUDA_BUILD=TRUE pip install mamba-ssm --no-build-isolation` | Skips cached wheels and compiles `selective_scan_cuda` locally. |
+| Core package plus every module's dependencies | `pip install "mamba-ssm[all]" --no-build-isolation` | The core package depends on torch, Triton and einops alone, which Mamba-3's single-input module needs; the `all` extra adds the distributions the other modules import (`transformers`, `tilelang` and `quack-kernels` among them), still without `selective_scan_cuda`. |
+| CUDA selective scan opt-in | `MAMBA_KEEP_CUDA_BUILD=TRUE pip install mamba-ssm --no-build-isolation` | Compiles `selective_scan_cuda` locally and installs it. |
 
 `--no-build-isolation` is required for CUDA builds so that pip uses your existing CUDA-enabled
-PyTorch instead of installing torch-cpu in an isolated build environment.
+PyTorch, which an isolated build environment does not hold.
 
 Source installs use the same defaults and opt-in flags:
 
@@ -45,14 +44,11 @@ Source installs use the same defaults and opt-in flags:
 | --- | --- |
 | Source default, no `selective_scan_cuda` | `pip install . --no-build-isolation` |
 | Source default from GitHub, no `selective_scan_cuda` | `pip install git+https://github.com/state-spaces/mamba.git --no-build-isolation` |
-| Source forced local core build, no `selective_scan_cuda` | `MAMBA_FORCE_BUILD=TRUE pip install . --no-build-isolation` |
 | Source CUDA selective scan opt-in | `MAMBA_KEEP_CUDA_BUILD=TRUE pip install . --no-build-isolation` |
-| Source forced local CUDA selective scan build | `MAMBA_FORCE_BUILD=TRUE MAMBA_KEEP_CUDA_BUILD=TRUE pip install . --no-build-isolation` |
 
 NOTE: To use Mamba-3 from the latest source tree, install from source. For the default source
 install without `selective_scan_cuda`, run `pip install git+https://github.com/state-spaces/mamba.git --no-build-isolation`.
-For the CUDA selective scan extension, add `MAMBA_KEEP_CUDA_BUILD=TRUE`; add
-`MAMBA_FORCE_BUILD=TRUE` as well to force local CUDA compilation.
+For the CUDA selective scan extension, add `MAMBA_KEEP_CUDA_BUILD=TRUE`.
 
 Core requirements:
 - Linux
