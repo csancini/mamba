@@ -62,8 +62,10 @@ def _layer_norm_fwd_1pass_kernel(
     NORM_BEFORE_GATE: tl.constexpr,
     IS_RMS_NORM: tl.constexpr,
 ):
-    # Map the program id to the row of X and Y it should compute.
-    row = tl.program_id(0)
+    # Map the program id to the row of X and Y it should compute. The row is widened first:
+    # its product with a row's stride passes 2**31 where the rows are views into a wider
+    # tensor, and a 32-bit product wraps there with no error.
+    row = tl.program_id(0).to(tl.int64)
     group = tl.program_id(1)
     X += row * stride_x_row + group * N
     Y += row * stride_y_row + group * N
@@ -184,8 +186,10 @@ def _layer_norm_bwd_kernel(
     RECOMPUTE_OUTPUT: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
-    # Map the program id to the elements of X, DX, and DY it should compute.
-    row_block_id = tl.program_id(0)
+    # Map the program id to the elements of X, DX, and DY it should compute. The block's
+    # index is widened first, as the forward kernel's row is: its first row's product with a
+    # row's stride passes 2**31 on rows that are views into a wider tensor.
+    row_block_id = tl.program_id(0).to(tl.int64)
     group = tl.program_id(1)
     row_start = row_block_id * rows_per_program
     cols = tl.arange(0, BLOCK_N)

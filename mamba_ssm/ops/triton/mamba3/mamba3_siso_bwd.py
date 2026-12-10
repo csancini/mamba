@@ -146,12 +146,15 @@ def compute_dzdo(
     assert z.is_cuda and o.is_cuda and do.is_cuda, "All tensors must be on CUDA"
     assert z.shape == do.shape and o.shape == do.shape, f"Shape mismatch: Z={z.shape}, O={o.shape}, DO={do.shape}"
 
-    # Ensure contiguity for optimal memory access
-    if do.stride(-1) != 1:
+    # Each tensor in its own contiguous memory, as the other kernels of this file take theirs.
+    # The kernel addresses them through 32-bit offsets, and the module's own Z is a view into
+    # its projection's output: a unit last stride, and strides over batch and sequence whose
+    # products pass 2**31 on a large batch or a wide projection, with no error.
+    if not do.is_contiguous():
         do = do.contiguous()
-    if z.stride(-1) != 1:
+    if not z.is_contiguous():
         z = z.contiguous()
-    if o.stride(-1) != 1:
+    if not o.is_contiguous():
         o = o.contiguous()
 
     # Allocate output tensors

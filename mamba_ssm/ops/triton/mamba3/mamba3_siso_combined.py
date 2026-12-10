@@ -386,6 +386,26 @@ def mamba3_siso_combined(
     
     assert nheads % nheads_qk == 0, f"nheads ({nheads}) must be divisible by nheads_qk ({nheads_qk})"
     assert headdim_qk % 2 == 0, f"headdim_qk ({headdim_qk}) must be even for rotary embeddings"
+
+    # The kernels below address every tensor through 32-bit offsets. A tensor they read or write
+    # holds at most `per_position` elements a sequence position, a last chunk's masked tail
+    # included; past 2**31 elements an offset wraps and a kernel reads and writes other
+    # positions' values with no error, so such a call is refused before anything is allocated.
+    per_position = nheads * max(headdim_v, headdim_qk, -(-headdim_v * headdim_qk // chunk_size))
+    elements = batch * (seqlen + 2 * chunk_size) * per_position
+    if elements >= 2**31:
+        most = (2**31 - 1) // ((seqlen + 2 * chunk_size) * per_position)
+        remedy = (
+            f"Split the batch across calls: at this length and geometry a call holds {most} sequences."
+            if most
+            else "One sequence of this length passes it: shorten the sequence."
+        )
+        raise ValueError(
+            f"mamba3_siso_combined: {batch} sequences of {seqlen} positions at {nheads} heads of "
+            f"{headdim_v} values and {headdim_qk} states make tensors of {elements} elements, and "
+            f"these kernels address a tensor through 32-bit offsets: past 2**31 elements they read "
+            f"and write other positions' values, silently. {remedy}"
+        )
     
     # Varlen mode checks
     has_varlen = cu_seqlens is not None
@@ -411,7 +431,9 @@ def mamba3_siso_combined(
     K = K.to(torch.bfloat16)
     V = V.to(torch.bfloat16)
     Trap = Trap.to(torch.bfloat16)
-    Angles = Angles.to(torch.float32)
+    # Contiguous as well: the angle kernels take this tensor as it is, and outside autocast it
+    # is still the module's view, expanded over heads, into its projection's output.
+    Angles = Angles.to(torch.float32).contiguous()
     if Z is not None:
         Z = Z.to(torch.bfloat16)
 
