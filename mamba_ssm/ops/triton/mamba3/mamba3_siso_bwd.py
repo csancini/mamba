@@ -13,6 +13,7 @@ from einops import rearrange, repeat
 
 import triton
 import triton.language as tl
+from mamba_ssm.ops.triton.mamba3.named_configs import named
 from mamba_ssm.ops.triton.mamba3.utils import cos_approx, sin_approx, sigmoid_approx
 
 # =============================================================================
@@ -20,13 +21,13 @@ from mamba_ssm.ops.triton.mamba3.utils import cos_approx, sin_approx, sigmoid_ap
 # =============================================================================
 
 @triton.autotune(
-    configs=[
+    configs=named("mamba3_siso_bwd_kernel_dzdo", [
         triton.Config({"CHUNK_SIZE": cs}, num_stages=s, num_warps=w, maxnreg=r)
         for cs in [32, 64]
         for s in [1, 2, 3]
         for w in [2, 4, 8]
         for r in [None, 128, 256]
-    ],
+    ]),
     key=["HEADDIM_V"]
 )
 @triton.jit
@@ -192,12 +193,12 @@ def compute_dzdo(
 # =============================================================================
 
 @triton.autotune(
-    configs=[
+    configs=named("mamba3_siso_bwd_kernel_dqkv", [
         triton.Config({}, num_stages=s, num_warps=w, maxnreg=r)
         for s in [1, 2, 3]
         for w in [2, 4, 8]
         for r in [None, 128, 256]
-    ],
+    ]),
     key=["CHUNK_SIZE", "HEADDIM_QK", "HEADDIM_V", "IS_VARLEN", "RETURN_DANGLE_BND"]
 )
 @triton.jit
@@ -844,12 +845,12 @@ def compute_dqkv(
 
 
 @triton.autotune(
-    configs=[
+    configs=named("mamba3_siso_bwd_kernel_rotary_bias_angles", [
         triton.Config({}, num_stages=s, num_warps=w, maxnreg=r)
         for s in [1, 2, 3]
         for w in [2, 4, 8]
         for r in [None, 128, 256]
-    ],
+    ]),
     key=["CHUNK_SIZE", "BLOCK_HEADDIM_QK", "HEADDIM_QK", "GQA_RATIO"]
 )
 @triton.jit
@@ -1451,13 +1452,13 @@ def apply_dk_state_post(
 # dDT, dTrap, and dInput States Kernel
 # =============================================================================
 @triton.autotune(
-    configs=[
+    configs=named("mamba3_siso_bwd_kernel_ddt_dtrap_dinput_states", [
         triton.Config({"CHUNK_SIZE": cs}, num_stages=s, num_warps=w, maxnreg=r)
         for cs in [64, 128, 256]
         for s in [1, 2, 3]
         for w in [2, 4, 8]
         for r in [None, 128, 256]
-    ],
+    ]),
     key=["HEADDIM_V", "HEADDIM_QK", "HAS_INPUT_STATE", "IS_VARLEN"]
 )
 @triton.jit

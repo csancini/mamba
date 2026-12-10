@@ -13,6 +13,7 @@ from einops import rearrange, repeat
 
 import triton
 import triton.language as tl
+from mamba_ssm.ops.triton.mamba3.named_configs import named
 from mamba_ssm.ops.triton.mamba3.utils import cos_approx, sin_approx, tanh_approx, silu, sigmoid_approx
 
 
@@ -32,12 +33,12 @@ def _prune_mamba3_siso_fwd_configs(configs, named_args, **kwargs):
 
 
 @triton.autotune(
-    configs=[
+    configs=named("mamba3_siso_fwd_kernel", [
         triton.Config({}, num_stages=s, num_warps=w, maxnreg=r)
         for s in [1, 2, 3]
         for w in [2, 4, 8]
         for r in [None, 128, 256]
-    ],
+    ]),
     key=[
         "CHUNK_SIZE", "HEADDIM_QK", "HEADDIM_V", "STORE_SSM_STATES_ADT_OUTV", "HAS_D",
         "HAS_Z", "HAS_INITIAL_STATES", "RETURN_FINAL_STATES", "IS_VARLEN"],

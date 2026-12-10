@@ -5,6 +5,7 @@ from torch import Tensor
 
 import triton
 import triton.language as tl
+from mamba_ssm.ops.triton.mamba3.named_configs import named
 from mamba_ssm.ops.triton.mamba3.utils import tanh_approx, sech2_approx
 
 
@@ -13,11 +14,11 @@ from mamba_ssm.ops.triton.mamba3.utils import tanh_approx, sech2_approx
 # -----------------------------------------------------------------------------
 
 @triton.autotune(
-    configs=[
+    configs=named("angle_dt_fwd_kernel", [
         triton.Config({}, num_stages=s, num_warps=w)
         for s in [1, 2, 3]
         for w in [2, 4, 8]
-    ],
+    ]),
     key=["CHUNK_SIZE", "BLOCK_D", "HAS_INIT_STATE", "RETURN_OUTPUT_STATE", "IS_VARLEN"],
 )
 @triton.jit
@@ -221,11 +222,11 @@ def angle_dt_fwd(
 # -----------------------------------------------------------------------------
 
 @triton.autotune(
-    configs=[
+    configs=named("angle_dt_bwd_kernel", [
         triton.Config({}, num_stages=s, num_warps=w)
         for s in [1, 2, 3]
         for w in [2, 4, 8]
-    ],
+    ]),
     key=["CHUNK_SIZE", "BLOCK_D", "HAS_INIT_STATE", "HAS_GRAD_OUTPUT_STATE", "IS_VARLEN", "HAS_BOUNDARY_TERMS"],
 )
 @triton.jit
