@@ -357,7 +357,13 @@ def angle_dt_bwd_kernel(
                 BOUNDARY_TERMS + seq_idx * stride_bnd_seq + pid_h * stride_bnd_head
                 + chunk_idx * stride_bnd_chunk + dim_range * stride_bnd_dim,
                 mask=dim_mask, other=0.0)
-            bnd_const = tl.where(chunk_idx == nchunks - 1, grad_state - bnd_here, bnd_const)
+            # Without a gradient on the output state the constant is zero: a rotation of the state a chunk
+            # starts from, with every later angle moved alike, leaves the outputs where they were, so the
+            # per-token terms from a chunk's start on sum to that chunk's boundary term. Read from the last
+            # chunk it is that chunk's rounding — its boundary term is computed from the states as stored —
+            # and it enters every earlier chunk's carry.
+            if HAS_GRAD_OUTPUT_STATE:
+                bnd_const = tl.where(chunk_idx == nchunks - 1, grad_state - bnd_here, bnd_const)
 
     # Store gradient for init_state if provided
     if HAS_INIT_STATE:
