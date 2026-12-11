@@ -97,6 +97,7 @@ def mamba3_siso_fwd_kernel(
     HAS_D: tl.constexpr,
     HAS_Z: tl.constexpr,
     IS_VARLEN: tl.constexpr,
+    FP32_KERNELS: tl.constexpr,
 ):
     """
     Mamba-3 forward kernel.
@@ -130,6 +131,8 @@ def mamba3_siso_fwd_kernel(
         HAS_D:                      Whether D-skip connection is used
         HAS_Z:                      Whether Z-gating is used
         IS_VARLEN:                  Whether the input is a variable-length sequence
+        FP32_KERNELS:               Whether every block is computed on in fp32, its dot products at
+                                    TF32 or three-pass TF32; otherwise in its tensor's stored type
 
     NOTE:
         1. nheads % nheads_qk == 0
@@ -281,10 +284,14 @@ def mamba3_siso_fwd_kernel(
         offs_hdr = tl.arange(0, HEADDIM_QK // 2)
 
         # Load Q and K blocks via TMA
-        # The module's tensors are loaded in its type, bf16 under bf16 autocast, and widened:
-        # the kernel computes on them in fp32 and keeps its own intermediates in fp32.
-        q_pre_block = q_desc.load([chunk_start, 0]).to(tl.float32)
-        k_pre_block = k_desc.load([chunk_start, 0]).to(tl.float32)
+        if FP32_KERNELS:
+            # The module's tensors are loaded in its type, bf16 under bf16 autocast, and widened:
+            # the kernel computes on them in fp32 and keeps its own intermediates in fp32.
+            q_pre_block = q_desc.load([chunk_start, 0]).to(tl.float32)
+            k_pre_block = k_desc.load([chunk_start, 0]).to(tl.float32)
+        else:
+            q_pre_block = q_desc.load([chunk_start, 0])
+            k_pre_block = k_desc.load([chunk_start, 0])
 
         # Load rotary angles
         angle_block = tl.load(
@@ -319,7 +326,14 @@ def mamba3_siso_fwd_kernel(
         k_pre_block += k_bias_block[None, :]
 
         # Compute QK dot products for skip connection
-        store_qk_dot = tl.sum(q_pre_block * k_pre_block, axis=1)
+        if FP32_KERNELS:
+            store_qk_dot = tl.sum(q_pre_block * k_pre_block, axis=1)
+        else:
+            store_qk_dot = tl.dot(
+                q_pre_block * k_pre_block,
+                tl.full([HEADDIM_QK, 1], 1, dtype=q_pre_block.dtype)
+            ).to(q_pre_block.dtype)
+            store_qk_dot = store_qk_dot.reshape(CHUNK_SIZE)
         store_qk_dot *= gamma
         tl.store(qk_store_ptr + offs_seqlen * stride_qk_store_seqlen, store_qk_dot, mask=offs_seqlen < seqlen)
 
@@ -385,9 +399,14 @@ def mamba3_siso_fwd_kernel(
         da = tl.load(adt_ptrs, mask=offs_seqlen < seqlen, other=0.0) * 1.44269504089  # log2(e)
 
         # Load preprocessed Q, K, V blocks
-        q_block = q_store_desc.load([chunk_start, 0]).to(tl.float32)
-        k_block = k_store_desc.load([chunk_start, 0]).to(tl.float32)
-        v_block = v_desc.load([chunk_start, 0]).to(tl.float32)
+        if FP32_KERNELS:
+            q_block = q_store_desc.load([chunk_start, 0]).to(tl.float32)
+            k_block = k_store_desc.load([chunk_start, 0]).to(tl.float32)
+            v_block = v_desc.load([chunk_start, 0]).to(tl.float32)
+        else:
+            q_block = q_store_desc.load([chunk_start, 0])
+            k_block = k_store_desc.load([chunk_start, 0])
+            v_block = v_desc.load([chunk_start, 0])
         if HAS_Z:
             z_block = z_desc.load([chunk_start, 0])
 
@@ -404,19 +423,28 @@ def mamba3_siso_fwd_kernel(
             tl.store(da_cs_sum_store_ptr + chunk_idx * stride_da_cs_sum_store_seqlen, da_cs_last)
 
         # Output contribution from previous state: Q @ SSM_States^T * exp(da_cs)
-        acc_o = tl.dot(q_block, tl.trans(acc_ssm_states), input_precision="tf32")
+        if FP32_KERNELS:
+            acc_o = tl.dot(q_block, tl.trans(acc_ssm_states), input_precision="tf32")
+        else:
+            acc_o = tl.dot(q_block, tl.trans(acc_ssm_states).to(q_block.dtype))
         acc_o *= tl.math.exp2(da_cs)[:, None]
 
         # Output contribution from current chunk: causal(Q @ K^T * exp(decay)) @ V
         # NOTE: We compute the (i,i) component using QK dot to prevent non-causal numerical leakage
-        s_block = tl.dot(q_block, tl.trans(k_block), input_precision="tf32")
+        if FP32_KERNELS:
+            s_block = tl.dot(q_block, tl.trans(k_block), input_precision="tf32")
+        else:
+            s_block = tl.dot(q_block, tl.trans(k_block))
         s_block *= tl.math.exp2(tl.minimum((da_cs[:, None] - da_cs[None, :]), 0.0))
         s_block = tl.where(
             tl.arange(0, CHUNK_SIZE)[:, None] > tl.arange(0, CHUNK_SIZE)[None, :],
             s_block,
             0.0
         )
-        acc_o += tl.dot(s_block, v_block, input_precision="tf32")
+        if FP32_KERNELS:
+            acc_o += tl.dot(s_block, v_block, input_precision="tf32")
+        else:
+            acc_o += tl.dot(s_block.to(v_block.dtype), v_block)
 
         # Add D-skip connection and subtract QK dot contribution
         qk_dot = tl.load(qk_store_ptr + offs_seqlen * stride_qk_store_seqlen, mask=offs_seqlen < seqlen, other=0.0)
@@ -440,9 +468,14 @@ def mamba3_siso_fwd_kernel(
         # Update recurrent states
         scale = tl.math.exp2(da_cs_rev)
         v_block *= scale[:, None]
-        acc_ssm_states = acc_ssm_states * tl.math.exp2(da_cs_last) + tl.dot(
-            tl.trans(v_block), k_block, input_precision="tf32x3"
-        )
+        if FP32_KERNELS:
+            acc_ssm_states = acc_ssm_states * tl.math.exp2(da_cs_last) + tl.dot(
+                tl.trans(v_block), k_block, input_precision="tf32x3"
+            )
+        else:
+            acc_ssm_states = acc_ssm_states * tl.math.exp2(da_cs_last) + tl.dot(
+                tl.trans(v_block).to(k_block.dtype), k_block
+            )
 
     # Store final states if requested
     if RETURN_FINAL_STATES:
@@ -474,6 +507,7 @@ def mamba3_siso_fwd(
     store_states_adt_outv: bool = False,
     return_final_states: bool = False,
     cu_seqlens: Optional[torch.Tensor] = None,
+    fp32_kernels: bool = False,
 ):
     """
     Mamba-3 forward pass wrapper.
@@ -501,6 +535,7 @@ def mamba3_siso_fwd(
         chunk_size: Chunk size for processing
         store_states_adt_outv: Store intermediate states for backward pass
         return_final_states: Return final states
+        fp32_kernels: Compute every block in fp32, and keep the states, Out_v, Q_store and K_store in fp32
 
     Returns:
         Out: Output tensor                      (batch, seqlen, nheads, headdim_v)
@@ -601,18 +636,23 @@ def mamba3_siso_fwd(
 
     # Allocate output tensors
     Out = torch.empty((batch, seqlen, nheads, headdim_v), device=device, dtype=V.dtype)
+    # Under fp32_kernels, what the kernels keep for their own backward — the chunks' states, the
+    # output before its gate, the rotated queries and keys — is fp32 whatever the module's type;
+    # otherwise it is in the values' type: bf16 under bf16, as upstream stores them.
     if store_states_adt_outv:
-        # What the kernels keep for their own backward — the chunks' states, the output before
-        # its gate, the rotated queries and keys — is fp32 whatever the module's type.
-        SSM_States = torch.zeros((batch, nheads, headdim_v, nchunks * headdim_qk), device=device, dtype=torch.float32)
+        SSM_States = torch.zeros((batch, nheads, headdim_v, nchunks * headdim_qk), device=device,
+                                 dtype=torch.float32 if fp32_kernels else V.dtype)
         DA_CS_Store = torch.empty((batch, nheads, seqlen), device=device, dtype=torch.float32)
         DA_CS_SUM_Store = torch.zeros((batch, nheads, nchunks), device=device, dtype=torch.float32)
-        Out_v = torch.empty((batch, seqlen, nheads, headdim_v), device=device, dtype=torch.float32)
+        Out_v = torch.empty((batch, seqlen, nheads, headdim_v), device=device,
+                            dtype=torch.float32 if fp32_kernels else V.dtype)
     else:
         SSM_States, DA_CS_Store, DA_CS_SUM_Store, Out_v = None, None, None, None
 
-    Q_store = torch.empty((batch, seqlen, nheads, headdim_qk), device=device, dtype=torch.float32)
-    K_store = torch.empty((batch, seqlen, nheads, headdim_qk), device=device, dtype=torch.float32)
+    Q_store = torch.empty((batch, seqlen, nheads, headdim_qk), device=device,
+                          dtype=torch.float32 if fp32_kernels else Q.dtype)
+    K_store = torch.empty((batch, seqlen, nheads, headdim_qk), device=device,
+                          dtype=torch.float32 if fp32_kernels else K.dtype)
     QK_store = torch.empty((batch, nheads, seqlen), device=device, dtype=torch.float32)
     Scale_store = torch.empty((batch, nheads, seqlen), device=device, dtype=torch.float32)
     Gamma_store = torch.empty((batch, nheads, seqlen), device=device, dtype=torch.float32)
@@ -707,6 +747,7 @@ def mamba3_siso_fwd(
         HAS_D=D is not None,
         HAS_Z=Z is not None,
         IS_VARLEN=is_varlen,
+        FP32_KERNELS=fp32_kernels,
     )
 
     Final_States = None

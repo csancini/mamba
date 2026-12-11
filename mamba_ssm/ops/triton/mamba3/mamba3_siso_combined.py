@@ -71,6 +71,7 @@ class _Mamba3Function(torch.autograd.Function):
         cu_seqlens: Optional[Tensor],
         chunk_size: int,
         return_final_states: bool,
+        fp32_kernels: bool,
     ) -> Tensor | Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
         """Forward pass: call Triton kernel and save tensors for backward."""
         
@@ -107,6 +108,7 @@ class _Mamba3Function(torch.autograd.Function):
             store_states_adt_outv=needs_backward,
             return_final_states=return_final_states,
             cu_seqlens=cu_seqlens,
+            fp32_kernels=fp32_kernels,
         )
 
         Final_SSM_State = Final_States[0] if Final_States is not None else None
@@ -120,6 +122,7 @@ class _Mamba3Function(torch.autograd.Function):
             ctx.has_input_state = Input_SSM_State is not None
             ctx.return_final_states = return_final_states
             ctx.has_varlen = has_varlen
+            ctx.fp32_kernels = fp32_kernels
             
             # Save tensors - use empty tensor placeholders for None values
             D_save = D if D is not None else torch.empty((), device=Q.device)
@@ -143,6 +146,7 @@ class _Mamba3Function(torch.autograd.Function):
             ctx.has_input_state = Input_SSM_State is not None
             ctx.return_final_states = return_final_states
             ctx.has_varlen = has_varlen
+            ctx.fp32_kernels = fp32_kernels
             ctx.save_for_backward()
         
         if return_final_states:
@@ -196,7 +200,7 @@ class _Mamba3Function(torch.autograd.Function):
         # Step 1: Compute dZ and scale grad_out if Z gating is present
         if Z is not None:
             dZ, grad_out_scaled = compute_dzdo(
-                grad_out, Z, Out_v, chunk_size=ctx.chunk_size
+                grad_out, Z, Out_v, chunk_size=ctx.chunk_size, fp32_kernels=ctx.fp32_kernels
             )
         else:
             dZ = None
@@ -226,6 +230,7 @@ class _Mamba3Function(torch.autograd.Function):
             has_input_state=ctx.has_input_state,
             Cu_Seqlens=cu_seqlens,
             d_angle_bnd=dAngle_Bnd,
+            fp32_kernels=ctx.fp32_kernels,
         )
         
         # Step 3: Compute gradients through rotary embeddings and biases
@@ -299,6 +304,7 @@ class _Mamba3Function(torch.autograd.Function):
             None,                   # cu_seqlens (not differentiable)
             None,                   # chunk_size (not differentiable)
             None,                   # return_final_states (not differentiable)
+            None,                   # fp32_kernels (not differentiable)
         )
 
 
@@ -318,6 +324,7 @@ def mamba3_siso_combined(
     chunk_size: int = 64,
     return_final_states: bool = False,
     cu_seqlens: Optional[Tensor] = None,
+    fp32_kernels: bool = False,
 ) -> Tensor | Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
     """Mamba-3 attention with Triton kernels and automatic differentiation.
 
@@ -357,6 +364,11 @@ def mamba3_siso_combined(
             Example: [0, 128, 256, 512] for 3 sequences of lengths 128, 128, 256.
             When using cu_seqlens, batch must be 1 and the seqlen dimension
             contains all sequences concatenated.
+        fp32_kernels: If True, the kernels compute every block in fp32, their dot
+            products at TF32 or three-pass TF32, and keep the states, the output
+            before its gate, the rotated queries and keys and the gated output
+            gradient in fp32. If False (default), each block is computed on in its
+            tensor's type, bf16 under bf16 autocast.
 
     Returns:
         If return_final_states=False:
@@ -445,5 +457,6 @@ def mamba3_siso_combined(
 
     return _Mamba3Function.apply(
         Q, K, V, ADT, DT, Trap, Q_bias, K_bias, Angles, D, Z,
-        Input_Angle_State, Input_SSM_State, Input_K_State, Input_V_State, cu_seqlens, chunk_size, return_final_states
+        Input_Angle_State, Input_SSM_State, Input_K_State, Input_V_State, cu_seqlens, chunk_size, return_final_states,
+        fp32_kernels,
     )

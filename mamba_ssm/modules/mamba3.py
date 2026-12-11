@@ -62,6 +62,7 @@ class Mamba3(nn.Module):
         #-------------------------------------------
         # Fused kernel and sharding options
         chunk_size=64, # Recommended: 64 for SISO, 64/mimo_rank for MIMO
+        fp32_kernels: bool = False,  # SISO: the kernels compute in fp32, at TF32 or three-pass TF32
         dropout=0.0,  # Just to absorb the kwarg
         layer_idx=None,  # Absorb kwarg for general module
         n_layer=None,  # Absorb kwarg for general module
@@ -76,6 +77,7 @@ class Mamba3(nn.Module):
         self.expand = expand
         self.headdim = headdim
         self.chunk_size = chunk_size
+        self.fp32_kernels = fp32_kernels
         self.layer_idx = layer_idx
         self.A_floor = A_floor
         self.is_outproj_norm=is_outproj_norm
@@ -262,6 +264,7 @@ class Mamba3(nn.Module):
                 Input_States=None,
                 return_final_states=ssm_state is not None,
                 cu_seqlens=cu_seqlens,
+                fp32_kernels=self.fp32_kernels,
             )
             if ssm_state is not None:
                 y, last_angle, last_state, last_k, last_v, *rest = y
